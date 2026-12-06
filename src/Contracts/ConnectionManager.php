@@ -35,11 +35,60 @@ final class ConnectionManager
 
     private string $basePath = '.';
 
+    private ?string $configSignature = null;
+
+    private int $transactionLevel = 0;
+
+    /**
+     * Connexion partagee par toutes les instances DB/DBQuery du processus.
+     */
+    private static ?self $shared = null;
+
     public function configure(array $config): void
     {
+        $signature = $this->signature($config);
+
+        // La connexion ne doit pas survivre a un changement de configuration
+        // (tests sqlite, workers longue duree, bascule de base de donnees).
+        if ($this->configSignature !== null && $this->configSignature !== $signature) {
+            $this->pdo = null;
+            $this->swapStack = [];
+            $this->transactionLevel = 0;
+        }
+
+        $this->configSignature = $signature;
         $this->config = $config;
         $this->defaultConnection = $config['default'] ?? 'default';
         $this->basePath = rtrim($config['base_path'] ?? getcwd(), '/\\');
+    }
+
+    public static function shared(array $config): self
+    {
+        $manager = self::$shared ??= new self;
+        $manager->configure($config);
+
+        return $manager;
+    }
+
+    public function nextTransactionLevel(): int
+    {
+        return ++$this->transactionLevel;
+    }
+
+    public function releaseTransactionLevel(): void
+    {
+        if ($this->transactionLevel > 0) $this->transactionLevel--;
+    }
+
+    private function signature(array $config): string
+    {
+        $default = $config['default'] ?? 'default';
+
+        return md5(serialize([
+            $default,
+            $config['connections'][$default] ?? null,
+            rtrim($config['base_path'] ?? getcwd(), '/\\'),
+        ]));
     }
 
     public function pdo(): \PDO
@@ -90,6 +139,7 @@ final class ConnectionManager
     {
         $this->pdo = null;
         $this->swapStack = [];
+        $this->transactionLevel = 0;
     }
 
     public function hasSwaps(): bool

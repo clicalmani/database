@@ -52,8 +52,6 @@ abstract class DB implements DBInterface
 	 */
 	protected ?ConnectionManager $connection = null;
 
-	private int $transactionLevel = 0;
-
 	private ?QueryListenerRegistry $listenerRegistry = null;
 
 	protected function config(): array
@@ -63,10 +61,10 @@ abstract class DB implements DBInterface
 
 	protected function manager(): ConnectionManager
     {
-		if ($this->manager) return $this->manager;
-        $this->manager = new ConnectionManager;
-        $this->manager->configure($this->config());
-		return $this->manager;
+		// Un seul ConnectionManager (donc un seul PDO) pour toutes les
+		// instances DB/DBQuery : sans partage, chaque modele ouvrait son
+		// propre PDO et sa destruction annulait la transaction en cours.
+		return $this->manager ??= ConnectionManager::shared($this->config());
     }
 
 	public function executor(): QueryExecutorInterface
@@ -325,8 +323,9 @@ abstract class DB implements DBInterface
 			return $pdo;
 		}
 
+		$manager = $this->manager();
 		$nested = $pdo->inTransaction();
-		$savepoint = 'trans_sp_' . (++$this->transactionLevel);
+		$savepoint = 'trans_sp_' . $manager->nextTransactionLevel();
 
 		try {
 			$nested ? $pdo->exec("SAVEPOINT $savepoint") : $pdo->beginTransaction();
@@ -346,7 +345,7 @@ abstract class DB implements DBInterface
 			}
 			throw $e;
 		} finally {
-			$this->transactionLevel--;
+			$manager->releaseTransactionLevel();
 		}
 	}
 

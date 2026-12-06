@@ -3,7 +3,7 @@ namespace Clicalmani\Database\Factory\Models;
 
 trait SQLClauses
 {
-    public function orWhere(mixed ...$args) : self
+    public function orWhere(mixed ...$args) : static
     {
         $this->query->orWhere(...$args);
         return $this;

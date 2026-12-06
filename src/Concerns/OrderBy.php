@@ -14,8 +14,8 @@ final class OrderBy
         $order  = is_array($order) ? $order : [$order];
         $orders = ['asc' => 'ASC', 'desc' => 'DESC'];
 
-        $column = array_map(fn(string $col) => sanitize_attribute(trim($col)), $column);
-
+        $column = array_map(fn(string $col) => trim($col), $column);
+        
         // The map is the whitelist: anything else becomes ''
         $order = array_map(
             fn(string $o) => $orders[strtolower(trim($o))] ?? '',

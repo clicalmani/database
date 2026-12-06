@@ -94,11 +94,33 @@ abstract class Entity
     protected bool $attributesLoaded = false;
 
     /**
-     * Stored database state values for hydrated attributes.
-     * 
+     * Attribute cache.
+     *
+     * Holds stored (raw) database values only: hooks, dirty checks and
+     * persistence always see what is actually stored. Typed casting and
+     * formatting are derived on output ({@see $this->castAttributeValue()},
+     * {@see $this->formatAttributeValue()}) and must never be cached here.
+     *
      * @var array<string, mixed>
      */
     protected array $attributeValues = [];
+
+    /**
+     * Last persisted values, kept apart from {@see $attributeValues} so that
+     * update hooks can compare the incoming value with the stored one.
+     * 
+     * @var array<string, mixed>
+     */
+    protected array $originalAttributeValues = [];
+
+    /**
+     * Raw mirror of {@see $attributeValues}, kept for backward compatibility.
+     * Both arrays hold stored values; casting and formatting are never
+     * written to either of them.
+     *
+     * @var array<string, mixed>
+     */
+    protected array $rawAttributeValues = [];
 
     /**
      * Custom user-defined or runtime attributes.
@@ -150,36 +172,184 @@ abstract class Entity
     public function getAttribute(string $name) : Attribute
     {
         $this->loadAttributes();
-        return tap(new Attribute($name), function(Attribute $attribute) use($name) {
-            $attribute->model = $this->model;
-            $attribute->value = $attribute->isCustom() ? $attribute->getCustomValue(): $this->attributeValues[$name] ?? null;
-            $attribute->model = $this->model;
-            $attribute->access = $this->access;
-        });
+
+        $probe = new Attribute($name);
+        $probe->model = $this->model;
+
+        $value = $probe->isCustom() ? $probe->getCustomValue() : ($this->attributeValues[$name] ?? null);
+
+        $attribute = new Attribute($name, $value, $this->access);
+        $attribute->model = $this->model;
+
+        return $attribute;
     }
 
     /**
-     * Returns the cached map of loaded attribute values.
-     * 
+     * Returns the cached map of attribute values.
+     *
+     * Per the cache invariant, entries are stored (raw) values; callers that
+     * need typed or formatted output must go through {@see $this->castAttributeValue()}
+     * / {@see $this->formatAttributeValue()}.
+     *
      * @return array<string, mixed>
      */
     public function getCachedAttributesValues(): array
     {
-        // if (empty($this->attributeValues)) $this->loadAttributes();
         return $this->attributeValues;
     }
 
     /**
-     * Overrides the local state cache with new values and re-triggers lazy hydration.
+     * Returns the values as they were last read from (or written to) the database.
      * 
+     * @return array<string, mixed>
+     */
+    public function getOriginalAttributesValues(): array
+    {
+        return $this->originalAttributeValues;
+    }
+
+    /**
+     * Snapshots the given values as the persisted state.
+     * 
+     * @param array<string, mixed> $values
+     * @return void
+     */
+    public function setOriginalAttributesValues(array $values): void
+    {
+        $this->originalAttributeValues = $values;
+    }
+
+    /**
+     * Returns the stored value of an attribute, before casting and formatting.
+     * Falls back to the cache when no raw value has been recorded yet.
+     * 
+     * @param string $name Attribute name.
+     * @return mixed
+     */
+    public function getRawAttributeValue(string $name): mixed
+    {
+        return $this->rawAttributeValues[$name] ?? $this->attributeValues[$name] ?? null;
+    }
+
+    /**
+     * Casts an attribute value according to its declared data type, honouring
+     * the three ways of disabling auto-casting:
+     *  - global `database.autoCast` configuration,
+     *  - model level {@see \Clicalmani\Database\Factory\Models\AbstractModel::autoCast()},
+     *  - attribute level `autoCast: false` argument of the Property attribute.
+     * 
+     * @param string $name Attribute name.
+     * @param mixed $value Value to cast.
+     * @return mixed
+     */
+    public function castAttributeValue(string $name, mixed $value): mixed
+    {
+        if (null === $value) return null;
+
+        try {
+            $type = $this->getPropertyType($name);
+        } catch (\Exception) {
+            return $value;
+        }
+
+        if (!is_subclass_of($type, DataType::class)) return $value;
+
+        $args = [];
+        if ($attributes = (new \ReflectionProperty($this, $name))->getAttributes(Property::class)) {
+            $args = $attributes[0]->newInstance()->args;
+        }
+
+        if (
+            false !== config('database.autoCast', false) &&
+            $this->model->autoCast() &&
+            !(isset($args['autoCast']) && $args['autoCast'] === false)
+        ) {
+            return (new $type(...$args))->cast($value);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Applies the attribute's declared formatter (e.g. dateFormat, moneyFormat).
+     *
+     * @param string $name Attribute name.
+     * @param mixed $value Attribute value.
+     * @return mixed
+     */
+    public function formatAttributeValue(string $name, mixed $value): mixed
+    {
+        if (null === $value) return null;
+
+        try {
+            $type = $this->getPropertyType($name);
+        } catch (\Exception) {
+            return $value;
+        }
+
+        $formatter = null;
+
+        if (is_subclass_of($type, DataType::class)) {
+            $args = [];
+            if ($attributes = (new \ReflectionProperty($this, $name))->getAttributes(Property::class)) {
+                $args = $attributes[0]->newInstance()->args;
+            }
+
+            $dataType = new $type(...$args);
+
+            if (method_exists($dataType, 'getFormatter')) {
+                $formatter = $dataType->getFormatter();
+            }
+        }
+
+        if ($formatter && method_exists($this, $formatter)) {
+            $value = $this->{$formatter}($value);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Casts then formats a stored value for output (serialization).
+     * Date objects without a formatter fall back to the stored string so
+     * date inputs keep receiving "Y-m-d" values.
+     *
+     * @param string $name Attribute name.
+     * @param mixed $value Stored (raw) value.
+     * @return mixed
+     */
+    public function serializeAttributeValue(string $name, mixed $value): mixed
+    {
+        $formatted = $this->formatAttributeValue($name, $this->castAttributeValue($name, $value));
+
+        if ($formatted instanceof \DateTimeInterface) {
+            return is_string($value) ? $value : $formatted->format('Y-m-d H:i:s');
+        }
+
+        return $formatted;
+    }
+
+    /**
+     * Overrides the local state cache with new values and re-triggers lazy hydration.
+     *
+     * Values must be stored (raw) values: the cache invariant forbids keeping
+     * cast or formatted values.
+     *
      * @param array<string, mixed> $newValues
      * @return void
      */
-    public function setCachedAttributesValues(array $newValues): void
+    public function setCachedAttributesValues(array $newValues, bool $reload = false): void
     {
         $this->attributeValues  = $newValues;
-        $this->attributesLoaded = false;
-        $this->loadAttributes();
+        $this->rawAttributeValues = $newValues;
+        $this->attributesLoaded = ! $reload;
+
+        // Hydrated rows are authoritative: triggering loadAttributes() here
+        // re-selects the whole row (one extra query per model) and silently
+        // overrides partial projections.
+        if ($reload) {
+            $this->loadAttributes();
+        }
     }
 
     /**
@@ -271,7 +441,14 @@ abstract class Entity
 
         try {
             $value = $this->validateProperty($name, $value);
-            $this->assignTypedProperty($name, $value);
+
+            // Keep the stored cache in sync with the written value, otherwise
+            // reading the attribute back returns the previously hydrated one.
+            // Casting remains a read-time concern.
+            if ($this->assignTypedProperty($name, $value)) {
+                $this->attributeValues[$name]    = $value;
+                $this->rawAttributeValues[$name] = $value;
+            }
         } catch (\ReflectionException $e) {
             Log::error($e->getMessage(), $e->getTrace(), E_ERROR, __CLASS__, __LINE__);
         } catch (\Exception $e) {
@@ -279,6 +456,21 @@ abstract class Entity
         }
 
         $this->trackRecordChange($name);
+    }
+
+    /**
+     * Clears pending insert/update tracking once changes are persisted.
+     *
+     * @return void
+     */
+    public function flushChanges(): void
+    {
+        // Called once changes are persisted: in-memory stored (raw) values
+        // become the persisted snapshot used by getOriginal() until the next write.
+        $this->originalAttributeValues = $this->attributeValues;
+        $this->new_records     = [];
+        $this->updated_records = [];
+        $this->access          = self::READ_RECORD;
     }
 
     /**
@@ -438,11 +630,11 @@ abstract class Entity
      * @param mixed $value Payload data store values.
      * @return void
      */
-    private function assignTypedProperty(string $name, mixed $value): void
+    private function assignTypedProperty(string $name, mixed $value): bool
     {
         $type = $this->getPropertyType($name);
 
-        if (!is_subclass_of($type, DataType::class)) return;
+        if (!is_subclass_of($type, DataType::class)) return false;
 
         $args = $this->getPropertyArgs($name);
 
@@ -454,6 +646,8 @@ abstract class Entity
         }
 
         $this->{$name} = $property;
+
+        return true;
     }
 
     /**
@@ -602,29 +796,10 @@ abstract class Entity
         
         if ($row) {
             foreach ($row as $name => $value) {
-                /** @var class-string<DataType> */
-                $dataTypeClass = $this->getPropertyType($name);
-                
-                /**
-                 * Automatically type-cast values based on active configuration matrices 
-                 * and apply explicit runtime formatters mapped from attributes.
-                 */
-                if ($attributes = (new \ReflectionProperty($this, $name))->getAttributes(Property::class)) {
-                    $args = $attributes[0]->newInstance()->args;
-                    $dataType = new $dataTypeClass(...$args);
-                    
-                    if (
-                        false !== config('database.autoCast', false) &&                // Verify if auto-casting is not disabled globally
-                        $this->model->autoCast() &&                                    // Verify if auto-casting is not disable on a specific model
-                        !(isset($args['autoCast']) && $args['autoCast'] === false)     // Verify if auto-casting is not disabled on a specific attribute
-                    ) $value = (new $dataType)->cast($value);
-
-                    if ( method_exists($dataType, 'getFormatter') && $formatter = $dataType?->getFormatter()) {
-                        $value = $this->{$formatter}($value);
-                    }
-                }
-                
-                $this->attributeValues[$name] = $value;
+                // Cache invariant: only the stored value is kept. Readers
+                // (__get, jsonSerialize) apply casting and formatting.
+                $this->attributeValues[$name]    = $value;
+                $this->rawAttributeValues[$name] = $value;
             }
         }
         
@@ -930,6 +1105,8 @@ abstract class Entity
             $this->attributesLoaded,
             $this->attributeValues,
             $this->customAttributes,
+            $this->originalAttributeValues,
+            $this->rawAttributeValues,
         ];
     }
 
@@ -942,6 +1119,8 @@ abstract class Entity
             $this->attributesLoaded,
             $this->attributeValues,
             $this->customAttributes,
-        ] = $data;
+            $this->originalAttributeValues,
+            $this->rawAttributeValues,
+        ] = $data + [6 => [], 7 => []];
     }
 }

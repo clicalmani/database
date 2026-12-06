@@ -233,6 +233,8 @@ abstract class AbstractModel implements Joinable
             $this->query->set('connection', $this->connection);
         }
 
+        $this->getEntity();
+
         /**
          * Register model events.
          */
@@ -323,20 +325,22 @@ abstract class AbstractModel implements Joinable
         $entity = $this->getEntity();
         
         foreach ($entity->getAttributes() as $attribute) {
+            $name = $attribute->name;
+
             // Escape none fillable attributes for update
-            if ( FALSE === $attribute->isFillable() && $attribute->access === Attribute::UPDATE) continue;
+            if ( FALSE === $attribute->isFillable() && $entity->isUpdating($name) ) continue;
             
             // Nullify entry value if not defined
             $value = !$attribute->isNull() ? $attribute->value: null;
             
-            if ($attribute->access === Attribute::INSERT && $entity->isWriting($attribute->name)) $in[$attribute->name] = $value;
-            elseif ($attribute->access === Attribute::UPDATE && $entity->isUpdating($attribute->name)) $out[$attribute->name] = $value;
-
-            if ( !isset($in[$attribute->name]) && !isset($out[$attribute->name]) ) {
-                $defaultValue = $entity->getPropertyDefaultValue($attribute->name);
+            if ( $entity->isWriting($name) ) $in[$name] = $value;
+            elseif ( $entity->isUpdating($name) ) $out[$name] = $value;
+            elseif ( $entity->getAccess() === Entity::ADD_RECORD ) {
+                // Column defaults only apply on insert. Injecting them on update
+                // overwrote untouched columns with the entity's property defaults.
+                $defaultValue = $entity->getPropertyDefaultValue($name);
                 if (!$defaultValue) continue;
-                if ( $entity->getAccess() === Entity::ADD_RECORD ) $in[$attribute->name] = $defaultValue;
-                elseif ( $entity->getAccess() === Entity::UPDATE_RECORD ) $out[$attribute->name] = $defaultValue;
+                $in[$name] = $defaultValue;
             }
         }
         
@@ -599,14 +603,14 @@ abstract class AbstractModel implements Joinable
         
         $entity = $this->getEntity();
 
-        $entity->setAccess(Entity::READ_RECORD);
+        // Reading an attribute must not alter the pending write state.
         $attribute = $entity->getAttribute($name); // ── Column Attribute ───────────
         
         // ── Custom Attribute ──────────────────────────────────────────────────
         if ( $attribute->isCustom() ) {
             return $entity->resolveCustomAttribute($name);
         }
-
+        
         // ── Fresh Attributes ──────────────────────────────────────────────────────
         if (str_starts_with($name, $this->asFreshPrefix)) {
             $name = str_replace($this->asFreshPrefix, '', $name);
@@ -617,14 +621,26 @@ abstract class AbstractModel implements Joinable
         
         try {
             $value = $attribute->value;
+
+            // ── Unsaved Model Default ─────────────────────────────────────────
+            // A model not yet persisted exposes its entity property default,
+            // matching what an insert would write.
+            if ( null === $value && false === $this->exists() && property_exists($entity, $name) ) {
+                $default = $entity->getPropertyDefaultValue($name);
+                if ( null !== $default ) return $default;
+            }
             
-            // ── Auto-Cast ──────────────────────────────────────────────────────
+            // ── Auto-Cast + Format ─────────────────────────────────────────────
             // A falsy value (0, '', false, '0') is still a hydrated value.
+            // The cache only holds stored values, so cast the raw entry, then
+            // apply the declared formatter: reading an attribute goes through
+            // the same output pipeline as jsonSerialize. Attributes without a
+            // formatter keep their typed value (DateTime, int, float...).
             if ($value !== null) {
-                /** @var class-string<\Clicalmani\Database\Factory\DataTypes\DataType> */
-                $type = $entity->getPropertyType($name);
-                (new $type)->cast($value);
-                return $value;
+                return $entity->formatAttributeValue(
+                    $name,
+                    $entity->castAttributeValue($name, $entity->getRawAttributeValue($name) ?? $value)
+                );
             }
             
             // ── Default Value ──────────────────────────────────────────────────────
@@ -749,7 +765,22 @@ abstract class AbstractModel implements Joinable
     protected function reset()
     {
         $entity = $this->getEntity();
-        $entity->setCachedAttributesValues([]);
+        $entity->flushChanges();
+
+        // Rebuild a clean select query: write clauses (fields, values, extra
+        // where conditions) would otherwise leak into the post-save reload.
+        $this->query = new DBQuery;
+        $this->query->set('tables', [$this->table]);
+
+        if ( isset($this->connection) ) {
+            $this->query->set('connection', $this->connection);
+        }
+
+        if ( $this->id ) {
+            $this->query->where("{$this->getTable()->alias()}.{$this->getKey()->scalarName()} = ?", [$this->id]);
+        }
+
+        $entity->setCachedAttributesValues([], true);
     }
 
     public function __serialize(): array

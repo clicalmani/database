@@ -8,8 +8,8 @@ use Clicalmani\Database\QueryInterface;
 class ScopeOrderBy implements ScopeInterface
 {
     public function __construct(
-        private readonly string $column,
-        private readonly string $order
+        private readonly string|array $column,
+        private readonly string|array $order = 'ASC'
     )
     {}
 

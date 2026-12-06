@@ -18,7 +18,11 @@ class ScopeFirst implements ScopeInterface
         $this->applySoftDeleteScope($model, $query);
         
         if ($row = $query->first()) {
-            return new $model($model->getKey()->fromResult((array)$row)->toValue());
+            $key = $model->getKey();
+            $instance = new $model($key->fromResult((array)$row)->toValue());
+
+            // Hydrate from the row already fetched instead of reloading it by key.
+            return $instance->hydrate((array)$row);
         }
 
         return null;

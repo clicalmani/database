@@ -212,7 +212,13 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
             $this->query->set('type', DBQuery::UPDATE);
             $this->query->set('fields',  $fields);
 		    $this->query->set('values', $values);
-            $this->query->where(...$criteria);
+
+            // The constructor already scoped existing models to their key.
+            // Re-adding the criteria produced "id = ? AND id = ?".
+            if ( ! $this->query->getParam('where') ) {
+                $this->query->where(...$criteria);
+            }
+
             $this->query->set('ignore', $this->insert_ignore); // Set SQL IGNORE flag
 
             if ($this->usesSoftDeletes()) {
@@ -259,16 +265,17 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
         throw new \Clicalmani\Core\Exceptions\ModelException("Can not bulk update or delete records when on safe mode");
     }
 
-    public function insert(array $data = []) : bool
+    public function insert(array $data = [], bool $syncModel = false) : bool
     {
         if (empty($data)) return false;
         
         // Before create boot
         $this->emit('creating');
-
-        $modified = $this->getData()['in'] ?? [];
-
-        if (array_key_exists('in', $modified)) $data = [$modified];
+        
+        if ($syncModel) {
+            $modified = $this->getData()['in'] ?? [];
+            if ($modified) $data = [$modified];
+        }
         
         $this->query->unset('tables');
         $this->query->set('type', DBQuery::INSERT);
@@ -352,7 +359,8 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
         try {
             $this->emit('saving');
         
-            $success = false;
+            $success  = false;
+            $refreshed = false;
             $data = $this->getData();
             
             if ( @ $data['out'] ) {
@@ -360,11 +368,12 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
                  * Update
                  */
                 $success = $this->update( $data['out'] );
+                $refreshed = $this->exists(); // update() already reloaded the model
             } elseif ( @ $data['in'] ) {
                 /**
                  * Insert
                  */
-                $success = $this->insert( [$data['in']], $update );
+                $success = $this->insert( [$data['in']], true );
             } else {
                 $success = true;
             }
@@ -375,7 +384,10 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
             unset($this->query->params['table']);
             
             $this->emit('saved');
-            $this->reset();
+
+            if ( ! $refreshed ) {
+                $this->reset();
+            }
 
             return $success;
         } catch (\PDOException $e) {
@@ -501,7 +513,12 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
 
     public function getOriginal(?string $attribute = null) : mixed
     {
-        if ( !isset($attribute) ) return $this;
+        $original = $this->getEntity()->getOriginalAttributesValues();
+
+        if ( !isset($attribute) ) return $original;
+
+        if ( array_key_exists($attribute, $original) ) return $original[$attribute];
+
         return $this->{$attribute};
     }
     
@@ -557,14 +574,18 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
         if (!$this->id) return null;
 
         $entity = $this->getEntity();
-        $cache = $entity->getCachedAttributesValues();
 
         // Attributes
         $data = [];
         $asFresh = [];
         foreach ($entity->getAttributes() as $attribute) {
             if ($attribute->isHidden()) continue;
-            $data[$attribute->name] = $cache[$attribute->name] ?? null;
+
+            // Attributes are serialized from their stored value through the
+            // entity output pipeline (cast + formatter). The attribute cache
+            // itself never stores cast or formatted values.
+            $stored = $entity->getRawAttributeValue($attribute->name);
+            $data[$attribute->name] = $entity->serializeAttributeValue($attribute->name, $stored);
             $this->attributes[] = $attribute->name;
 
             if ($attribute->keepFresh()) {
@@ -691,6 +712,7 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
         if ($data) {
             // ── Stored data ──────────────────────────────────────────────────────
             $this->{'__elegant_cached_data__'} = $data;
+            $this->attributes = $data;
 
             $pivotData = [];
             foreach ($data as $key => $value) {
@@ -714,6 +736,10 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
             }
 
             $entity->setCachedAttributesValues($attributeValues);
+
+            // Persisted snapshot: write hooks need the stored values, since
+            // the incoming payload may already have overwritten the cache.
+            $entity->setOriginalAttributesValues($attributeValues);
         }
         
         return $this;

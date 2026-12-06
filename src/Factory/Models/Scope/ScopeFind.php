@@ -28,7 +28,12 @@ class ScopeFind implements ScopeInterface
         
         $row = $query->exec()->result()->first();
         
-        if ($row) return new ($model::class)($key->fromResult((array)$row)->toValue());
+        if ($row) {
+            $instance = new ($model::class)($key->fromResult((array)$row)->toValue());
+
+            // Hydrate from the row already fetched instead of reloading it by key.
+            return $instance->hydrate((array)$row);
+        }
         return null;
     }
 }
