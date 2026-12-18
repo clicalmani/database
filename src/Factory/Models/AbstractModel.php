@@ -1,6 +1,7 @@
 <?php
 namespace Clicalmani\Database\Factory\Models;
 
+use Clicalmani\Core\Collection\CollectionInterface;
 use Clicalmani\Database\DBQuery;
 use Clicalmani\Database\Factory\Entity;
 use Clicalmani\Core\Exceptions\ModelException;
@@ -590,14 +591,16 @@ abstract class AbstractModel implements Joinable
         // ── Relation Call ─────────────────────────────────
         // Relationship exists
         if ( array_key_exists($name, $this->relations) ) {
-            return $this->relations[$name];
+            $rel = $this->relations[$name];
+            return $rel instanceof CollectionInterface ? $rel->all() : $rel;
         }
 
         // When a relation is called as an attribute.
         if ( method_exists($this, $name) ) {
             $relation = $this->{$name}();
             if ( is_subclass_of($relation, \Clicalmani\Database\Factory\Models\Relations\Relationship::class) ) {
-                return $relation->get();
+                $rel = $relation->get();
+                return $rel instanceof CollectionInterface ? $rel->all() : $rel;
             }
         }
         

@@ -649,7 +649,7 @@ class Elegant extends AbstractModel implements ModelInterface, \JsonSerializable
         if (isset($this->relations[$root])) {
             $value = $this->relations[$root];
         } else {
-            $this->relations[$root] = $value;
+            $this->relations[$root] = $value instanceof CollectionInterface ? $value->all() : $value;
         }
 
         if ( $parts && method_exists($value, $parts[0]) ) {

@@ -288,6 +288,8 @@ interface QueryInterface extends DBInterface
 	 */
 	public function orderBy(string|array $column, string|array $order = 'ASC') : self;
 
+	public function orderByRaw(string $order) : self;
+
 	/**
 	 * Group the query result set by a specified parameter
 	 * 

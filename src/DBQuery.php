@@ -617,22 +617,33 @@ class DBQuery extends DB implements QueryInterface
 	{
 		if (NULL === $callback && is_string($table)) $this->params['tables'][] = $table;
 		else {
-			$clause = new \Clicalmani\Database\JoinClause;
+			$clause = new \Clicalmani\Database\JoinClause($this);
 
-			if ( is_string($table) ) $join = ['table' => $table];
+			if (is_callable($table)) $table($clause);
+			
+			if (!empty($clause->sql)) {
+				$this->params['join'][] = [
+					'type' => !empty($clause->type) ? $clause->type : null,
+					'sub_query' => $clause->sql,
+					'alias' => !empty($clause->alias) ? $clause->alias : null,
+					'criteria' => $clause->on,
+					'condition' => !empty($clause->condition) ? $clause->condition : null
+				];
+			} else {
+				if ( is_string($table) ) $join = ['table' => $table];
 
-			if ( is_callable($callback) ) $callback($clause);
-			elseif ( is_callable($table) ) $table($clause);
-			
-			if (!empty($clause->on)) $join['criteria'] = $clause->on;
-			if (!empty($clause->table)) $join['table'] = $clause->table;
-			if (isset($clause->type)) $join['type'] = $clause->type;
-			if (isset($clause->sub_query)) $join['sub_query'] = $clause->sub_query;
-			if (isset($clause->alias)) $join['alias'] = $clause->alias;
-			if (!empty($clause->condition)) $join['condition'] = $clause->condition;
-			if ($clause->bindings) $this->options = array_merge($this->options, $clause->bindings);
-			
-			if (isset($join)) $this->params['join'][] = $join;
+				if ( is_callable($callback) ) $callback($clause);
+				
+				if (!empty($clause->on)) $join['criteria'] = $clause->on;
+				if (!empty($clause->table)) $join['table'] = $clause->table;
+				if (isset($clause->type)) $join['type'] = $clause->type;
+				if (isset($clause->sub_query)) $join['sub_query'] = $clause->sub_query;
+				if (isset($clause->alias)) $join['alias'] = $clause->alias;
+				if (!empty($clause->condition)) $join['condition'] = $clause->condition;
+				if ($clause->bindings) $this->options = array_merge($this->options, $clause->bindings);
+				
+				if (isset($join)) $this->params['join'][] = $join;
+			}
 		}
 
 		return $this;

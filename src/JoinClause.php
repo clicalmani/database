@@ -1,6 +1,8 @@
 <?php
 namespace Clicalmani\Database;
 
+use \Clicalmani\Database\SubQueries\DBSubQuery;
+
 class JoinClause implements JoinClauseInterface
 {
     /**
@@ -36,7 +38,7 @@ class JoinClause implements JoinClauseInterface
      * 
      * @var string
      */
-    public string $sub_query;
+    public string $sql = '';
 
     /**
      * Binding
@@ -51,6 +53,11 @@ class JoinClause implements JoinClauseInterface
      * @var string
      */
     public string $condition = '';
+
+    public function __construct(
+        private \Clicalmani\Database\QueryInterface $query
+    )
+    {}
 
     public function on(string $on) : self
     {
@@ -119,5 +126,31 @@ class JoinClause implements JoinClauseInterface
     public function cross() : self
     {
         return $this->type('CROSS');
+    }
+
+    public function query(\Closure $callback)
+    {
+        $subquery = new DBSubQuery($this->query, function(\Clicalmani\Database\QueryInterface $query) use($callback) {
+            $callback($query);
+        });
+        
+        $subquery->call();
+        
+        $subParams = $subquery->getQuery()->getParams('where');
+
+        $sql = (new \Clicalmani\Database\Select(
+            $subParams, 
+            [],
+            \Clicalmani\Core\Support\Facades\DB::executor(),
+            QueryType::SELECT
+        ))->getSQL();
+        
+        $subquery->restore();
+
+        $this->sql = $sql;
+        
+        $this->query->setOptions([...$this->query->getOptions(), ...$subquery->getOptions()]);
+
+        return $this;
     }
 }

@@ -218,7 +218,7 @@ abstract class AbstractSelectStatement extends DBQueryBuilder implements \Iterat
 
         if (isset($join['type'])) {
             $ret .= ' ' . static::JOIN_TYPES[strtolower($join['type'])];
-        }
+        } else $ret .= 'JOIN';
 
         if (isset($join['table'])) {
             $ret .= ' ' . implode(',', $this->sanitizeTables([$join['table']]));
@@ -228,7 +228,7 @@ abstract class AbstractSelectStatement extends DBQueryBuilder implements \Iterat
             $ret .= ' (' . $join['sub_query'] . ')';
 
             if (isset($join['alias'])) {
-                $ret .= ' ' . $join['alias'];
+                $ret .= ' AS ' . $join['alias'];
             }
         }
 
@@ -239,7 +239,7 @@ abstract class AbstractSelectStatement extends DBQueryBuilder implements \Iterat
         if (isset($join['condition'])) {
             $ret .= ' ' . $join['condition'];
         }
-
+        
         return $ret;
     }
 

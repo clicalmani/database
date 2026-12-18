@@ -3,6 +3,13 @@ namespace Clicalmani\Database\Factory\Models;
 
 trait CaptureEvents
 {
+    protected bool $emittingEvent = false;
+
+    public function isEmittingEvent(): bool
+    {
+        return $this->emittingEvent;
+    }
+
     protected function creating(\Closure $callback) {
         (new \Clicalmani\Database\Events\CreatingEvent($this))->register($callback);
     }
@@ -83,7 +90,16 @@ trait CaptureEvents
          * 
          */
         if ( FALSE === $this->isCustomEvent($name) ) {
-            if ( is_callable($handler) ) call_user_func($handler, $this);
+            if ( ! is_callable($handler) ) return;
+
+            $previous = $this->emittingEvent;
+            $this->emittingEvent = true;
+
+            try {
+                call_user_func($handler, $this);
+            } finally {
+                $this->emittingEvent = $previous;
+            }
         }
     }
 
